@@ -42,6 +42,7 @@ import {
 } from './lazyPages';
 import { KeepAliveSlot, useKeepAliveVisited } from './KeepAliveOutlet';
 import { resolveActiveWorkspaceRoute } from './routeRegistry';
+import { GameBuildReadyNotice } from '../super-agent/GameBuildReadyNotice';
 
 function RouteLoadingFallback() {
   return (
@@ -156,13 +157,13 @@ export function RouteViewport({
     targetLabel?: string;
   } | null>(null);
   const remixSeedSeqRef = useRef(0);
-  const openGameStudioDetail = (gameId?: string) => {
+  const openGameStudioDetail = (gameId?: string, view?: 'templates') => {
     const gameStudio = creativeStudios.find(
       (s): s is TechniqueStudio => s.surface === 'techniques' && s.id === 'game',
     );
     if (gameStudio) {
       navigatePage(
-        { specialty: gameStudio, gameId: gameId ?? null, skill: null, templates: false, ...lastExplore },
+        { specialty: gameStudio, gameId: gameId ?? null, gameTemplates: view === 'templates', skill: null, templates: false, ...lastExplore },
         false,
         'from-page',
       );
@@ -208,7 +209,7 @@ export function RouteViewport({
       route={page}
       onRouteChange={navigatePage}
       inSettings={page.mcpInSettings}
-      breadcrumb={source && <WorkspaceBreadcrumb source={source} destination="MCP" />}
+      breadcrumb={page.mcpInSettings && source && <WorkspaceBreadcrumb source={source} destination="MCP" />}
     />
   );
 
@@ -216,6 +217,7 @@ export function RouteViewport({
   // the currently visible route painted while the next lazy chunk resolves,
   // avoiding blank flashes or skeleton flickers on in-app navigation.
   return (
+    <>
     <Suspense fallback={<RouteLoadingFallback />}>
       <KeepAliveSlot
         routeId="explore"
@@ -240,7 +242,7 @@ export function RouteViewport({
               navigatePage({ templates: true, creators: true, creator: null, template: null });
             }}
             onBrandKit={() => openSettings('brand-kit')}
-            onMcp={(client, example) => openMcp(client, example, true)}
+            onMcp={client => openMcp(client, undefined, true)}
             onSelectDesignScene={designScene =>
               navigatePage({ designScene, designProject: null, templates: false, ...lastExplore })
             }
@@ -249,18 +251,7 @@ export function RouteViewport({
             }
             onStartScenario={id => openScenario(id, undefined, true)}
             onOpenScenarioHub={() => openScenarioHub(true)}
-            onOpenGameStudio={gameId => {
-              const gameStudio = creativeStudios.find(
-                (s): s is TechniqueStudio => s.surface === 'techniques' && s.id === 'game',
-              );
-              if (gameStudio) {
-                navigatePage(
-                  { specialty: gameStudio, gameId: gameId ?? null, skill: null, templates: false, ...lastExplore },
-                  false,
-                  'from-page',
-                );
-              }
-            }}
+            onOpenGameStudio={openGameStudioDetail}
             onBuildGameInSuperAgent={() => {
               navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', templates: false });
             }}
@@ -281,7 +272,6 @@ export function RouteViewport({
               active={!connectionsOpen}
               onCategory={scenarioCategory => navigatePage({ scenarioCategory }, true)}
               onOpenScenario={(id, runId) => openScenario(id, runId, true)}
-              onExplore={returnToExplore}
             />
           </RouteSurface>
         </div>
@@ -558,6 +548,7 @@ export function RouteViewport({
             requestedMode={gameStudioActive ? 'game' : (page.superAgentMode ?? null)}
             requestedDesignModule={gameStudioActive ? null : (page.superAgentDesignModule ?? null)}
             requestedGameId={gameStudioActive ? (page.gameId ?? null) : null}
+            browseGameTemplates={gameStudioActive && page.gameTemplates}
             onBack={gameStudioActive ? returnFromGameStudio : undefined}
             onChangeRequestedMode={mode => {
               navigatePage(
@@ -605,6 +596,8 @@ export function RouteViewport({
             onOpenProviderSettings={openProviderSettings}
             onOpenAccountSettings={() => openSettings('account')}
             onOpenMcp={() => openMcp(undefined, undefined, true)}
+            // "Play while you wait" opens a community game on the game templates page.
+            onPlayCommunityGame={openGameStudioDetail}
           />
         </RouteSurface>
       </KeepAliveSlot>
@@ -664,5 +657,10 @@ export function RouteViewport({
         )
       )}
     </Suspense>
+    <GameBuildReadyNotice
+      viewingChatId={superAgentActive ? page.superAgentChat ?? null : null}
+      onOpenChat={chat => navigatePage({ superAgent: true, superAgentChat: chat, superAgentMode: 'game', templates: false })}
+    />
+    </>
   );
 }

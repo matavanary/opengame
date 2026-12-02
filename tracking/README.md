@@ -308,12 +308,17 @@ cannot replace an existing association. A manually opened, expired, evicted or
 restarted page context reports `unknown`. No global last-used-host attribution is
 used. These tokens are metadata references, not authorization credentials.
 
-Provider-settings handoffs (`openmotion_open_preview` with `target=providers`)
-emit the MCP-only `provider_setup_opened` event on successful stdio MCP calls
-and append the validated `entry_from` parameter (`agent_providers` by default, or
+Provider-settings handoffs emit `provider_setup_opened` on successful MCP calls
+(`entrypoint=mcp` for `openmotion_open_preview` with `target=providers`, or
+Kernel v2 `opendesign_present` with `target=workspace_surface` and
+`surface=providers`) and on Studio Super Agent worker invocations
+(`entrypoint=worker`, `mcp_client_name=openmotion_super_agent` for
+`openmotion_open_preview` with `target=providers`), and append the validated
+`entry_from` parameter (`agent_providers` by default, or
 `agent_media_signed_out`, `agent_media_upgrade_free`, `agent_media_upgrade_go`,
-`agent_media_balance_low`, `agent_media_key_rejected`, `agent_media_handbook`) to
-the returned `previewUrl`. WebMCP/non-MCP HTTP calls neither emit
+`agent_media_balance_low`, `agent_media_key_rejected`, `agent_media_handbook`,
+`agent_game_publish_signed_out`, `agent_design_deploy_signed_out`) to the
+returned `previewUrl`. Direct WebMCP/non-MCP HTTP calls neither emit
 `provider_setup_opened` nor attach `entry_from` to `previewUrl`, keeping funnel
 denominators and numerators aligned. Studio Settings propagates only recognized
 `entry_from` values onto Settings `page_view` and Settings `ui_click` events
@@ -373,8 +378,13 @@ Every surface reports one `$ai_generation` event per completed user turn (never 
 #### Daily dashboard mapping contract
 
 For readable, zero-ambiguity daily reports:
-- **MCP Agent distribution**: group by `host_agent` as the primary dimension, and expose CLI bridge vs native MCP as a secondary transport breakdown (`mcp_client_name IN ('openmotion-cli', 'opengame-cli', 'om-cli')` → `cli_bridge`, otherwise `native_mcp`) instead of listing CLI bridges alongside real Agent products. Exclude internal/test probe clients (`openmotion-install-check`, `opengame-install-check`, `openmotion-poc-process-test`, `install-probe`, `probe`, `openmotion-smoke`, `opengame-smoke`, `om-xuat`) on historical versions prior to `_meta['openmotion/internalProbe']`.
+- **MCP Agent distribution**: group by `host_agent` as the primary dimension (including `codex`, `claude`, `opencode`, `deepseek`, `cursor`, `workbuddy`, `antigravity`, `hermes`, `qoder`, `trae`, `copilot`, `codebuddy`, `gemini`), and expose CLI bridge vs native MCP as a secondary transport breakdown (`mcp_client_name IN ('openmotion-cli', 'opengame-cli', 'om-cli')` → `cli_bridge`, otherwise `native_mcp`) instead of listing CLI bridges alongside real Agent products. Exclude internal/test probe clients (`openmotion-install-check`, `opengame-install-check`, `openmotion-poc-process-test`, `install-probe`, `probe`, `openmotion-smoke`, `opengame-smoke`, `om-xuat`) on historical versions prior to `_meta['openmotion/internalProbe']`. When comparing `mcp_tool_finished` across versions, slice by `caller_surface` (`external_mcp` vs `studio_super_agent` vs `studio_asset_chat`) so Studio Super Agent internal tool executions remain distinguishable from external MCP clients.
 - **LLM Session traces (`$ai_generation`)**: slice by `trace_surface` (`external_mcp` vs `studio_super_agent`) × `host_agent`, joining distinct `$ai_session_id`, turn counts, `mcp_call_count` / `mcp_failure_count`, `has_completed_export`, `$ai_latency`, and `$ai_input_tokens` / `$ai_output_tokens`.
+- **OpenGame creation, playable completion, and sharing**:
+  - **Game creation**: union `mcp_tool_finished` (`tool_name = 'motion_game_create'`) with `game_create_result` (`outcome = 'success'`), because Studio UI brief/remix creation creates the draft directly via HTTP and hands the `gameId` to the Agent without calling `openmotion_game_create`.
+  - **Playable completion (`ready`) vs local publish**: measure completed playable games using `mcp_tool_finished` (`tool_name = 'motion_game_set_status'`, `game_status = 'ready'`, `outcome = 'success'`) or `motion_game_publish` (`outcome = 'success'`). Local market publishing (`motion_game_publish`) is explicit opt-in only and must not be used alone as the completion milestone.
+  - **Cloud web sharing**: for OpenGame cloud shares, filter `web_publish_result` to `publish_target = 'game' AND action IN ('publish', 'resume', 'new_link')` (excluding `copy_link`, `sign_in`, `stop`, and non-game targets such as `design`, `motion`, or `html`) and union with Agent/MCP cloud publishes (`mcp_tool_finished` where `(tool_name = 'opendesign_publish' AND target = 'cloud_web' AND studio_id = 'game' AND action IN ('publish', 'deploy'))` or legacy `(tool_name = 'motion_assets' AND action = 'web_publish')`, noting that legacy `motion_assets` does not carry a `publish_target` or `studio_id` dimension and therefore relies on the enclosing `product = 'opengame'` filter).
+- **Terminal job events**: `media_generation_result`, `export_result`, and `studio_export_result` record completion with `job_state = 'completed'` (never `outcome = 'success'`), and `media_generation_result` modalities include `image`, `video`, `audio`, and `3d`.
 
 ## Brand-story discovery and reuse
 
@@ -747,9 +757,9 @@ Opening a source link reports `ui_click` (`area=game_news`, `element=open_news_s
 `news_source_type` (`primary`, `reported`, `estimate` or `sample`); Remix from that block reports `ui_click`
 (`area=game_news`, `element=remix_game`). Names, amounts, headlines and source URLs are never sent.
 
-The shared cloud-share popover (Design, Game and Super Agent artifacts) reports `ui_click`
-(`area=web_publish`, `element=open_publish`) when it opens and one `web_publish_result` per operation: `publish`,
-`resume`, `new_link`, `stop`, a user-initiated `copy_link`, and `sign_in` started from sharing. `copied` marks a publish
+The shared cloud-share popover (Design, Game and Super Agent artifacts), the Game Publish panel's OpenDesign link actions (`publishLink` / `copyGamePublishLink`), and `GameShareStatsCard` link copy report `web_publish_result` per operation: `publish`,
+`resume`, `new_link`, `stop`, a user-initiated `copy_link`, and `sign_in` started from sharing (the popover also reports `ui_click`
+with `area=web_publish`, `element=open_publish` when opened). `copied` marks a publish
 that also copied its link; `error_kind` separates `auth_required` and `conflict`. When opened while signed out, the
 popover reports `surface_view` (`area=entitlement_gate`, `element=gate_card`) with `hook_id` (`game_publish_signin` for
 games, `cloud_share_signin` for other targets) and forwards `hookId` + `entryId` into `POST /api/settings/account/login`
