@@ -23,8 +23,11 @@ import {
   mediaGenerationUpstreamErrorCodes,
   mediaModalities,
   mcpCallerSurfaces,
-  mcpKernelVersions,
   kernelStudioIds,
+  mcpKernelVersions,
+  nativeRuntimeErrorCodes,
+  nativeRuntimeSources,
+  nativeRuntimeStages,
   superAgentErrorCodes,
   superAgentErrorDetails,
   superAgentErrorDomains,
@@ -44,7 +47,7 @@ export const toolNames = ['motion_capability_discover', 'motion_capability_run',
   'motion_import_assets', 'motion_get_project', 'motion_edit_project', 'motion_export_request', 'motion_list_versions',
   'motion_restore_version', 'motion_export_cancel', 'motion_project_archive', 'motion_manage_project',
   'motion_design_catalog', 'motion_design_project', 'motion_design_edit', 'motion_design_comments',
-  'motion_game_create', 'motion_game_get', 'motion_game_read_file', 'motion_game_write_files', 'motion_game_update_meta', 'motion_game_capture_cover', 'motion_game_playtest', 'motion_game_simulate', 'motion_game_trailer', 'motion_game_validate', 'motion_game_set_status', 'motion_game_publish', 'motion_game_wechat'] as const;
+  'motion_game_create', 'motion_game_get', 'motion_game_read_file', 'motion_game_write_files', 'motion_game_update_meta', 'motion_game_capture_cover', 'motion_game_playtest', 'motion_game_simulate', 'motion_game_trailer', 'motion_game_tune', 'motion_game_validate', 'motion_game_set_status', 'motion_game_publish', 'motion_game_wechat'] as const;
 const outcome = ['success', 'failure', 'partial', 'cancelled', 'unknown'] as const;
 export const kernelV2ToolNames = OPENDESIGN_KERNEL_ALL_TOOL_NAMES;
 export const mcpToolNames = [...toolNames, 'motion_show_video', 'motion_show_template_recommendations', ...kernelV2ToolNames] as const;
@@ -255,6 +258,12 @@ export const sourceUpdateErrorKinds = [
 export type SourceUpdateErrorKind = (typeof sourceUpdateErrorKinds)[number];
 export const sourceUpdateRegistryKinds = ['custom', 'npmjs', 'npmmirror', 'unknown'] as const;
 export type SourceUpdateRegistryKind = (typeof sourceUpdateRegistryKinds)[number];
+export const sourceUpdateCheckSources = ['cdn_manifest', 'git_ls_remote', 'cache', 'none'] as const;
+export type SourceUpdateCheckSource = (typeof sourceUpdateCheckSources)[number];
+export const sourceUpdateFetchSources = ['origin', 'origin_retry', 'cdn_bundle', 'mirror', 'none'] as const;
+export type SourceUpdateFetchSource = (typeof sourceUpdateFetchSources)[number];
+export const sourceUpdateBuildSources = ['prebuilt_cdn', 'local_build', 'none'] as const;
+export type SourceUpdateBuildSource = (typeof sourceUpdateBuildSources)[number];
 
 const task = { task_id: 'uuid', task_type: ['asset_import', 'edit', 'export'], project_id: 'code', run_id: 'uuid', operation_id: 'uuid' } as const;
 const check = { check_id: 'uuid', check_type: ['technical_export', 'preview_observed', 'content_review', 'local_modification_preservation', 'preview_export_consistency', 'required_content'],
@@ -295,6 +304,10 @@ export const omEvents = {
     has_idempotency_key: 'boolean',
     rejection_reason: mediaGenerationRejectionReasons,
     rejection_category: mediaGenerationRejectionCategories,
+    runtime_managed: 'boolean',
+    runtime_stage: nativeRuntimeStages,
+    runtime_error_code: nativeRuntimeErrorCodes,
+    runtime_source: nativeRuntimeSources,
   }, required: ['modality', 'request_id', 'rejection_reason', 'rejection_category'] },
   media_generation_replayed: { producers: ['worker'], fields: {
     ...generation, ...mediaGenerationDimensions, request_id: 'uuid', job_id: 'uuid',
@@ -341,6 +354,10 @@ export const omEvents = {
     error_category: mediaGenerationErrorCategories,
     previous_error_code: mediaGenerationErrorCodes,
     previous_failure_phase: mediaGenerationFailurePhases,
+    runtime_managed: 'boolean',
+    runtime_stage: nativeRuntimeStages,
+    runtime_error_code: nativeRuntimeErrorCodes,
+    runtime_source: nativeRuntimeSources,
   }, required: ['modality', 'job_id', 'job_state', 'asset_count'] },
   export_result: { producers: ['worker'], fields: { job_id: 'uuid', job_state: ['completed', 'failed', 'cancelled'], duration_ms: 'integer', technical_check: ['passed', 'failed', 'unknown'], diagnostics_version: 'integer', check_code: 'code', rule_count: 'integer', verification_reason: verifyFailureReasons, verification_exit_code: 'integer', interruption_reason: exportInterruptionReasons, system_error: exportSystemErrorCodes, terminal_signal: ['SIGKILL', 'SIGTERM', 'SIGINT', 'SIGABRT', 'SIGSEGV', 'other'], render_reason: renderFailureReasons, renderer_exit_code: 'integer', stage_duration_ms: 'integer', queue_duration_ms: 'integer', failure_stage: exportFailureStages, error_code: exportFailureCodes }, required: ['job_id', 'job_state', 'duration_ms', 'technical_check'] },
   // One per finished OpenDesign sign-in attempt. `replaced` is an interrupted attempt the service refused; the same
@@ -632,6 +649,7 @@ export const omEvents = {
     update_available: 'boolean',
     pending_apply: 'boolean',
     reason: sourceUpdateCheckReasons,
+    check_source: sourceUpdateCheckSources,
     duration_ms: 'integer',
     from_commit: 'code',
     remote_commit: 'code',
@@ -659,6 +677,8 @@ export const omEvents = {
     failure_stage: sourceUpdateFailureStages,
     error_kind: sourceUpdateErrorKinds,
     npm_registry_kind: sourceUpdateRegistryKinds,
+    fetch_source: sourceUpdateFetchSources,
+    studio_build_source: sourceUpdateBuildSources,
   }, required: ['trigger', 'status', 'automatic', 'updated', 'duration_ms'] },
   brand_kit_action_result: { producers: ['studio'], fields: { page_name: ['brand_kit'], ...brand,
     action: ['edit', 'context', 'rescan', 'retry', 'cancel', 'delete'], outcome: ['success', 'failure'], detail_view_id: 'uuid' },

@@ -8,6 +8,7 @@ const actionSets = {
   openmotion_job_manage: ['list', 'status', 'cancel', 'retry_save', 'resume'],
   openmotion_asset_manage: ['list', 'get', 'read', 'import', 'update', 'import_to_project', 'brand_kit', 'present_asset', 'browse_models', 'search_models', 'acquire_model'],
   openmotion_game_trailer: ['start', 'status'],
+  openmotion_game_tune: ['get', 'apply_draft', 'propose_presets', 'commit', 'reset'],
   openmotion_game_wechat: ['status', 'set_appid', 'confirm', 'confirm_upload', 'ip_check', 'preview', 'upload'],
   openmotion_assets_use: assetActions,
   openmotion_assets: legacyAssetActions,
@@ -29,7 +30,7 @@ const actionSets = {
   opendesign_project_write: ['create', 'update_meta', 'set_status', 'duplicate', 'archive', 'restore', 'restore_version'],
   opendesign_file_write: ['write', 'import_asset'],
   opendesign_asset_write: ['import', 'update', 'acquire_catalog', 'brand_kit_write'],
-  opendesign_studio_action: ['capture_cover', 'trailer', 'comments', 'export', 'import', 'open_in', 'canvas', 'captions', 'work_round', 'archive'],
+  opendesign_studio_action: ['capture_cover', 'trailer', 'tune', 'comments', 'export', 'import', 'open_in', 'canvas', 'captions', 'work_round', 'archive'],
   opendesign_capability_run: ['run'],
   opendesign_job_read: ['list', 'status'],
   opendesign_job_write: ['cancel', 'retry_save', 'resume'],
@@ -130,17 +131,29 @@ export type MediaGenerationUpstreamErrorCode = typeof mediaGenerationUpstreamErr
 export const mediaGenerationErrorCodes = [
   'AUTH_REJECTED', 'PLAN_NOT_ENTITLED', 'BALANCE_LOW', 'RATE_LIMITED', 'INVALID_REQUEST',
   'CONTENT_BLOCKED', 'UPSTREAM_5XX', 'NETWORK_ERROR', 'UPLOAD_FAILED', 'EMPTY_OUTPUT',
-  'PROVIDER_UNAVAILABLE', 'CONFIG_CHANGED',
+  'PROVIDER_UNAVAILABLE', 'CONFIG_CHANGED', 'NATIVE_RUNTIME_MISSING',
   'TIMEOUT', 'WORKER_INTERRUPTED', 'DOWNLOAD_FAILED', 'INVALID_MEDIA', 'SAVE_FAILED',
   'SAVE_UNAVAILABLE', 'REMOTE_FAILED', 'CANCELLED', 'PROVIDER_ERROR',
 ] as const;
 export type MediaGenerationErrorCode = typeof mediaGenerationErrorCodes[number];
 export const mediaGenerationErrorCategories = [
   'commercial_gate', 'byok_billing', 'auth_credential', 'rate_limit', 'client_validation',
-  'content_policy', 'timeout', 'provider_unavailable', 'upstream_error', 'network_download',
+  'content_policy', 'timeout', 'provider_unavailable', 'runtime_unavailable', 'upstream_error', 'network_download',
   'media_invalid', 'local_storage', 'client_interrupted', 'user_cancelled',
 ] as const;
 export type MediaGenerationErrorCategory = typeof mediaGenerationErrorCategories[number];
+export const nativeRuntimeStages = [
+  'idle', 'waiting', 'downloading', 'verifying', 'extracting', 'checking', 'ready', 'failed', 'missing', 'unknown',
+] as const;
+export type NativeRuntimeStageTelemetry = typeof nativeRuntimeStages[number];
+export const nativeRuntimeErrorCodes = [
+  'download', 'timeout', 'integrity', 'disk_space', 'permission', 'platform', 'checking', 'execution', 'missing', 'unknown',
+] as const;
+export type NativeRuntimeErrorCodeTelemetry = typeof nativeRuntimeErrorCodes[number];
+export const nativeRuntimeSources = [
+  'override', 'managed', 'system', 'none', 'unknown',
+] as const;
+export type NativeRuntimeSourceTelemetry = typeof nativeRuntimeSources[number];
 export const mediaGenerationAspectRatios = [
   '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '4:5', '5:4', 'auto', 'other',
 ] as const;
@@ -524,6 +537,7 @@ export function resolveCanonicalMcpToolName(rawTool: string, input: unknown, res
       if (studio === 'game') {
         if (action === 'capture_cover') return 'motion_game_capture_cover';
         if (action === 'trailer') return 'motion_game_trailer';
+        if (action === 'tune') return 'motion_game_tune';
       }
       if (studio === 'design') {
         if (action === 'comments') return 'motion_design_comments';
@@ -823,7 +837,8 @@ export function mediaGenerationError(error: unknown, phase?: string): MediaGener
   const text = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const lower = text.toLowerCase();
   const causeKind = status === undefined && !upstreamCode ? inspectWrappedCause(error) : undefined;
-  if (lower.startsWith('save_not_available:') || lower.includes('asset_media_runtime_not_ready') || lower.includes('native_runtime_not_ready')) return 'SAVE_UNAVAILABLE';
+  if (lower.startsWith('save_not_available:')) return 'SAVE_UNAVAILABLE';
+  if (lower.includes('asset_media_runtime_not_ready') || lower.includes('native_runtime_not_ready')) return 'NATIVE_RUNTIME_MISSING';
   if (upstreamCode === 'codex_network_error') return 'NETWORK_ERROR';
   // Timeouts (local deadline, subprocess kill timeout, or remote timeout/expiry) take precedence over generic phase buckets.
   if (
@@ -969,6 +984,7 @@ export function mediaGenerationErrorCategory(
   if (errorCode === 'RATE_LIMITED') return 'rate_limit';
   if (errorCode === 'INVALID_REQUEST' || errorCode === 'CONFIG_CHANGED') return 'client_validation';
   if (errorCode === 'PROVIDER_UNAVAILABLE') return 'provider_unavailable';
+  if (errorCode === 'NATIVE_RUNTIME_MISSING') return 'runtime_unavailable';
   if (errorCode === 'UPLOAD_FAILED' || errorCode === 'DOWNLOAD_FAILED' || errorCode === 'NETWORK_ERROR' || failurePhase === 'downloading') return 'network_download';
   if (errorCode === 'INVALID_MEDIA') return 'media_invalid';
   if (errorCode === 'SAVE_FAILED' || errorCode === 'SAVE_UNAVAILABLE' || failurePhase === 'saving' || failurePhase === 'save_unavailable') return 'local_storage';
@@ -1303,6 +1319,8 @@ const invalidFields = [
   'scripts[][].intervalMs', 'scripts[][].action',
   'scripts[][].fromTick', 'scripts[][].toTick',
   'players', 'maxTicks', 'appid', 'step', 'version', 'desc', 'confirmMissing', 'present',
+  'patch', 'focusIds', 'focusIds[]', 'presets', 'presetId', 'note',
+  'containerAudit', 'audioAudit', 'personaAudit',
   'skillId',
   // OpenDesign Kernel v2 input fields (kept in sync with shared/opendesign-kernel-tools.ts via unit test)
   'studio', 'kind', 'verifier', 'surface', 'kitId', 'catalogId', 'dimension', 'command', 'length',
@@ -1320,7 +1338,7 @@ export const toolErrorCodes = [
   'GAME_NOT_FOUND', 'GAME_BROWSER_UNAVAILABLE', 'GAME_BROWSER_LAUNCH_FAILED', 'GAME_BROWSER_BUSY',
   'GAME_ROOT_NOT_FOUND', 'GAME_START_TIMEOUT', 'GAME_BLANK_SCREEN', 'GAME_ASSET_LOAD_FAILED',
   'GAME_NO_VISUAL_RESPONSE', 'GAME_NO_LOGIC_MODULE', 'GAME_LOGIC_RUNTIME_ERROR',
-  'GAME_SCRIPT_INVALID', 'GAME_VALIDATION_FAILED',
+  'GAME_SCRIPT_INVALID', 'GAME_VALIDATION_FAILED', 'GAME_EXPORT_INVALID',
   'COMMENT_TARGET_NOT_FOUND', 'COMMENT_NOT_FOUND', 'COMMENT_CONFLICT', 'COMMENT_LIMIT', 'NOT_FOUND', 'UNSUPPORTED',
   'INVALID_ARGUMENT', 'VERSION_CONFLICT', 'PROJECT_NOT_BOUND', 'PROJECT_NOT_FOUND', 'PROJECT_SESSION_MISMATCH',
   'REQUEST_ID_CONFLICT', 'REQUEST_IN_PROGRESS', 'OPTIONS_INVALID', 'REQUEST_STATE_UNKNOWN', 'MCP_TOOL_NOT_EXPOSED', 'EXPORT_BUSY', 'EXPORT_NOT_FOUND',
@@ -1328,7 +1346,7 @@ export const toolErrorCodes = [
   'INVALID_FILE_TYPE_OR_RESERVED_PATH', 'PROJECT_VALIDATION_FAILED', 'VERSION_NOT_FOUND',
   'WORK_CLOSED', 'WORK_NOT_FOUND', 'WORK_VERSION_MISMATCH', 'WORK_GENERATION_UNTRACKED', 'GENERATION_CONTENT_UNCHANGED',
   'GENERATION_ARTIFACT_INVALID', 'VERSION_NOT_RESTORABLE', 'REVIEW_VERSION_MISMATCH', 'REVIEW_OBJECT_MISMATCH',
-  'PREVIEW_TARGET_MISMATCH', 'NATIVE_RUNTIME_NOT_READY', 'EDITOR_RUNTIME_INCOMPATIBLE', 'RUNTIME_NOT_READY',
+  'PREVIEW_TARGET_MISMATCH', 'NATIVE_RUNTIME_NOT_READY', 'ASSET_MEDIA_RUNTIME_NOT_READY', 'EDITOR_RUNTIME_INCOMPATIBLE', 'RUNTIME_NOT_READY',
   'SESSION_NOT_FOUND', 'PROJECT_TRASHED', 'INVALID_CURSOR', 'INVALID_PROJECT_ARCHIVE', 'PROJECT_ARCHIVE_TOO_LARGE',
   'TEMPLATE_NOT_COPYABLE', 'INVALID_REFERENCE_URL', 'INVALID_REVIEW_RANGE', 'UNSUPPORTED_TEXT_TYPE',
   'INVALID_FILE_OFFSET', 'INVALID_UTF8_OFFSET', 'READ_WINDOW_TOO_SMALL', 'TRANSCRIPT_CONFLICT',
