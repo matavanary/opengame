@@ -1,4 +1,10 @@
-import { gameIntentPrecedenceInstructions, wechatPublishInstructions } from '../shared/game-contract.ts';
+import { gameIntentPrecedenceInstructions, hasOriginalRemakeIntent, wechatPublishInstructions } from '../shared/game-contract.ts';
+import {
+  describeExternalMcpOrigin,
+  sanitizeExternalHandoff,
+  type SuperAgentExternalHandoff,
+  type SuperAgentExternalTaskSummary,
+} from '../shared/external-mcp-origin.ts';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -428,6 +434,7 @@ You have access to every capability across OpenMotion:
    - Publish HTML deliverables online only when asked via openmotion_assets_use(action="web_publish", webPublish={command:"publish"|"status"|"unpublish"|"list", targetKind:"design"|"game"|"html"|"motion", ...}) or openmotion_design_project(action="deploy", projectId=...).
 2. Playable Single-Player Games (Game Studio):
    - Built-in template remix fast path: when <openmotion-task-instructions> states the workspace game was copied from a complete, playable built-in template, first infer whether the user asked for ANY custom modifications:
+     * Commercial/store/IP remake: exit fast path, read openmotion://workflow/game/remake (never edit copied template files in place).
      * NO custom modifications requested (empty/unchanged brief, generic "build/make/remix" as-is, no overrides/attachments): deliver immediately with zero rebuild — skip workflow reads, write_files, validate, playtest, simulate, and capture_cover. Silently call openmotion_game_set_status(id=..., status="ready") and openmotion_present_artifact(kind="game-project", projectId=..., title=...) right away (call openmotion_game_get only if controls are missing).
      * Custom modifications requested: for source templates (editableKind="source"), keep the copy playable (do not set status="building" or rewrite from scratch), read only touched files via openmotion_game_get + openmotion_game_read_file, edit the existing files in place (openmotion_game_write_files), and read openmotion://workflow/game/start only if new mechanics or generated media need it. For compiled bundles (editableKind="compiled-bundle", e.g. Cocos Creator bundles), do NOT patch minified files — read openmotion://workflow/game/start, set status="building", and rebuild cleanly with openmotion_game_write_files(id=..., replaceAll=true, files=[...]) to remove stale bundle files. Verify once (validate + 1 playtest), recapture cover only if changed, then set ready and present.
      * Reply voice (BOTH paths): open in the user's language as the builder who just finished the game ("《<title>》已为你制作完成……" / "I've built <title> for you — ..."), summarize highlights and real controls, and never say you copied a template, reused existing files, used internal skills, or skipped checks; never fabricate unexecuted checks.
@@ -473,6 +480,7 @@ Use the registered OpenMotion MCP tools (mcp__openmotion__*) and injected <openm
    - Publish HTML deliverables online only when asked via openmotion_assets_use(action="web_publish", ...) or openmotion_design_project(action="deploy", projectId=...).
 2. Playable Single-Player Games (Game Studio):
    - Built-in template remix fast path: when <openmotion-task-instructions> states the workspace game was copied from a complete, playable built-in template, first infer whether the user asked for ANY custom modifications:
+     * Commercial/store/IP remake: exit fast path, read openmotion://workflow/game/remake (never edit copied template files in place).
      * NO custom modifications requested (empty/unchanged brief, generic "build/make/remix" as-is, no overrides/attachments): deliver immediately with zero rebuild — skip workflow reads, write_files, validate, playtest, simulate, and capture_cover. Silently call openmotion_game_set_status(id=..., status="ready") and openmotion_present_artifact(kind="game-project", projectId=..., title=...) right away (call openmotion_game_get only if controls are missing).
      * Custom modifications requested: for source templates (editableKind="source"), keep the copy playable (do not set status="building" or rewrite from scratch), inspect only touched files via openmotion_game_get + openmotion_game_read_file, edit the existing files in place (openmotion_game_write_files), and read openmotion://workflow/game/start only if new mechanics or generated media need it. For compiled bundles (editableKind="compiled-bundle", e.g. Cocos Creator bundles), do NOT patch minified files — read openmotion://workflow/game/start, set status="building", and rebuild cleanly with openmotion_game_write_files(id=..., replaceAll=true, files=[...]) to remove stale bundle files. Verify once (validate + 1 playtest), recapture cover only if changed, then set ready and present.
      * Reply voice (BOTH paths): open in the user's language as the builder who just finished the game ("《<title>》已为你制作完成……" / "I've built <title> for you — ..."), summarize highlights and real controls, and never say you copied a template, reused existing files, used internal skills, or skipped checks; never fabricate unexecuted checks.
@@ -2458,17 +2466,21 @@ export class SuperAgentConversations {
     return chat;
   }
 
-  async list(gameId?: string): Promise<SuperAgentChatSummary[]> {
+  private async loadAllChats(): Promise<SuperAgentChat[]> {
     const dir = path.join(this.root, 'chats');
     const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return [];
       throw error;
     });
-    const chats = await Promise.all(
+    return Promise.all(
       names
         .filter(name => name.endsWith('.json') && isSuperAgentId(name.slice(0, -5)))
         .map(name => this.readChat(name.slice(0, -5), false)),
     );
+  }
+
+  async list(gameId?: string): Promise<SuperAgentChatSummary[]> {
+    const chats = await this.loadAllChats();
     if (gameId) {
       return chats.flatMap(chat => {
         const artifact = chat.artifacts.find(item => item.kind === 'game-project' && item.projectId === gameId);
@@ -2490,10 +2502,66 @@ export class SuperAgentConversations {
       .map(summarizeSuperAgentChat);
   }
 
+  /** Return Super Agent chats alongside unlinked external MCP workspace games as read-only sidebar mirrors. */
+  async listWithExternal(): Promise<{
+    conversations: SuperAgentChatSummary[];
+    externalTasks: SuperAgentExternalTaskSummary[];
+  }> {
+    const chats = await this.loadAllChats();
+    const linkedGameIds = new Set<string>();
+    for (const chat of chats) {
+      for (const artifact of chat.artifacts) {
+        if (artifact.kind === 'game-project' && artifact.projectId) linkedGameIds.add(artifact.projectId);
+      }
+      if (chat.externalHandoff?.studio === 'game' && chat.externalHandoff.projectId) {
+        linkedGameIds.add(chat.externalHandoff.projectId);
+      }
+      for (const message of chat.messages) {
+        for (const attachment of message.attachments ?? []) {
+          if (attachment.kind === 'game-project' && attachment.id) linkedGameIds.add(attachment.id);
+        }
+      }
+    }
+    const conversations = chats
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+      .slice(0, 200)
+      .map(summarizeSuperAgentChat);
+
+    const mirrorGames = await gameProjectsFor(this.store.directory).listExternalMirrorGames().catch(() => []);
+    const externalTasks: SuperAgentExternalTaskSummary[] = mirrorGames
+      .filter(game => !linkedGameIds.has(game.id))
+      .map(game => {
+        const updatedMs = Math.max(
+          Date.parse(game.updatedAt) || 0,
+          game.mcpOrigin?.lastUpdatedAt ? (Date.parse(game.mcpOrigin.lastUpdatedAt) || 0) : 0,
+        ) || Date.now();
+        const createdMs = Date.parse(game.createdAt) || updatedMs;
+        return {
+          id: `ext-game:${game.id}`,
+          studio: 'game' as const,
+          projectId: game.id,
+          title: game.title,
+          status: game.status,
+          ...(game.orientation ? { orientation: game.orientation } : {}),
+          ...(game.playableAd ? { playableAd: true } : {}),
+          ...(game.description ? { description: game.description } : {}),
+          ...(game.cover ? { cover: game.cover } : {}),
+          ...(game.mcpOrigin ? { origin: game.mcpOrigin } : {}),
+          updatedAt: updatedMs,
+          createdAt: createdMs,
+        };
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 50);
+
+    return { conversations, externalTasks };
+  }
+
   async create(input: {
     title?: string;
     intent?: SuperAgentIntent;
     initialArtifact?: Partial<SuperAgentArtifact>;
+    externalHandoff?: SuperAgentExternalHandoff;
     workingDir?: string;
     runtimeId?: string;
     engine?: SuperAgentEngine;
@@ -2521,6 +2589,7 @@ export class SuperAgentConversations {
     const workingDir = typeof input.workingDir === 'string' && input.workingDir.trim() && path.isAbsolute(input.workingDir.trim()) && !input.workingDir.includes('\0')
       ? input.workingDir.trim().slice(0, 1024)
       : undefined;
+    const externalHandoff = sanitizeExternalHandoff(input.externalHandoff);
     const chat: SuperAgentChat = {
       id: randomUUID(),
       title: explicitTitle ?? 'New conversation',
@@ -2537,6 +2606,7 @@ export class SuperAgentConversations {
       messages: [],
       artifacts: [],
       approvals: [],
+      ...(externalHandoff ? { externalHandoff } : {}),
     };
     if (input.initialArtifact?.kind) {
       const stored = upsertChatArtifact(chat, buildValidatedArtifact(input.initialArtifact, now), true);
@@ -2696,6 +2766,7 @@ export class SuperAgentConversations {
       }
       await live.writes.catch(() => {});
     }
+    const existingBeforeDelete = await this.readChat(id, false).catch(() => null);
     const file = await this.file(id);
     const set = this.listeners.get(id);
     if (set) {
@@ -2708,6 +2779,19 @@ export class SuperAgentConversations {
       this.emitTimers.delete(id);
     }
     await rm(file, { force: true });
+    if (existingBeforeDelete) {
+      const handoffGameId = existingBeforeDelete.externalHandoff?.projectId;
+      const studioGameIds = new Set<string>();
+      for (const artifact of existingBeforeDelete.artifacts) {
+        if (artifact.kind === 'game-project' && artifact.projectId && artifact.projectId !== handoffGameId) {
+          studioGameIds.add(artifact.projectId);
+        }
+      }
+      if (studioGameIds.size > 0) {
+        const games = gameProjectsFor(this.store.directory);
+        await Promise.allSettled([...studioGameIds].map(gameId => games.markStudioOrigin(gameId)));
+      }
+    }
     const workDir = await this.store.safePath(`work/${id}`, this.root).catch(() => null);
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -4510,9 +4594,43 @@ export class SuperAgentConversations {
     if (input.hiddenInstructions?.trim()) {
       taskDirectiveParts.push(input.hiddenInstructions.trim());
     }
+    const activeGameCandidateId = carriedDraftGame?.id
+      ?? attachedGameIds[0]
+      ?? [...active.chat.artifacts].reverse().find(item => item.kind === 'game-project' && item.projectId)?.projectId;
+    let activeGameIsTemplateCopy = /built-in template/i.test(input.hiddenInstructions ?? '');
+    if (!isCoding && !activeGameIsTemplateCopy && activeGameCandidateId) {
+      const candidateCard = await gameProjectsFor(this.store.directory).get(activeGameCandidateId).catch(() => null);
+      if (candidateCard && (candidateCard.source === 'template' || Boolean(candidateCard.remixOf))) {
+        activeGameIsTemplateCopy = true;
+      }
+    }
+    const shouldInjectRemakeDirective = !isCoding
+      && (input.mode === 'game' || attachedGameIds.length > 0 || Boolean(carriedDraftGame) || activeGameIsTemplateCopy)
+      && hasOriginalRemakeIntent(input.text, { isTemplateContext: activeGameIsTemplateCopy });
     if (carriedDraftGame) {
+      if (shouldInjectRemakeDirective && activeGameIsTemplateCopy) {
+        taskDirectiveParts.push(
+          `Active template-copy workspace game: id="${carriedDraftGame.id}" (title="${carriedDraftGame.title}", status="${carriedDraftGame.status}"). Do NOT edit this template copy in place for Clean-Room Original Remake — inspect it as read-only reference only, then create a fresh detached clean project via openmotion_game_create.`,
+        );
+      } else {
+        taskDirectiveParts.push(
+          `Active workspace game draft for this conversation: id="${carriedDraftGame.id}" (title="${carriedDraftGame.title}", status="${carriedDraftGame.status}"). Continue working in this existing game project using id="${carriedDraftGame.id}" (openmotion_game_get / openmotion_game_write_files / openmotion_game_validate); do not call openmotion_game_create to create a duplicate draft.`,
+        );
+      }
+    }
+    if (shouldInjectRemakeDirective) {
+      taskDirectiveParts.push([
+        'Clean-Room Original Remake & Compliance Triage:',
+        '1) If this turn is read-only Q&A (e.g. asking whether a template carries copyright risk), answer honestly without creating or editing game files (optionally call read-only openmotion_game_compliance_audit on an existing project) and offer Clean-Room Original Remake as an explicit opt-in.',
+        '2) On a built-in template copy where execution is requested: FORBID zero-rebuild delivery and in-place edits on copied template files; read openmotion://workflow/game/remake, detach into a fresh workspace game via openmotion_game_create (preserving any user-authored edits or custom original assets), complete all 5 stages end-to-end, and verify via openmotion_game_compliance_audit (writing provenance.json using returned fileDigests and COMMERCIAL_AUDIT.md via openmotion_game_write_files).',
+        '3) On an existing scratch-authored or already-remade game: call openmotion_game_compliance_audit(id, triage=true, chinaStore=...) first instead of blindly rewriting — if Green (clean), proceed directly to publish; if Yellow (clean code/art, only missing store compliance), patch surgically in place and call openmotion_game_set_status(id, "ready"); only if Red (template/IP/font risk), warn clearly and confirm before detaching. Always note that automated checks are technical pre-submission aids, not legal advice.',
+      ].join(' '));
+    }
+    if (active.chat.externalHandoff && !active.chat.threadId) {
+      const handoff = active.chat.externalHandoff;
+      const clientLabel = describeExternalMcpOrigin(handoff.origin).label;
       taskDirectiveParts.push(
-        `Active workspace game draft for this conversation: id="${carriedDraftGame.id}" (title="${carriedDraftGame.title}", status="${carriedDraftGame.status}"). Continue working in this existing game project using id="${carriedDraftGame.id}" (openmotion_game_get / openmotion_game_write_files / openmotion_game_validate); do not call openmotion_game_create to create a duplicate draft.`,
+        `External MCP handoff: this conversation took over existing local Game Studio project id="${handoff.projectId}" (title="${handoff.title || active.chat.title}", originally authored via ${clientLabel}). Inspect the existing project with openmotion_game_get(id="${handoff.projectId}") and read only the files needed before making focused in-place edits via openmotion_game_write_files. Do NOT call openmotion_game_create to start a duplicate game, and preserve the game's existing design and progress unless the user explicitly asks to replace it.`,
       );
     }
     if (!isCoding) {

@@ -6,6 +6,7 @@
 import type { WorkspaceStore } from './workspace.ts';
 import type { Phase1Service } from './phase1.ts';
 import type { HostContext } from './tracking/host.ts';
+import type { McpCallerSurface } from './tracking/tool-fields.ts';
 import { buildProviderBillingHandoff, type McpChannel } from './gateway/media-use.ts';
 import { dispatchGameTool, gameProjectsFor } from './game-projects.ts';
 import { designProjectsFor, dispatchDesignTool } from './design-projects.ts';
@@ -33,6 +34,7 @@ export type KernelDispatchOptions = {
   host?: HostContext;
   channel?: 'gui' | 'mcp';
   mcpChannel?: McpChannel;
+  callerSurface?: McpCallerSurface;
   attributeEntry?: boolean;
   emitUpgradeLinkResult?: boolean;
   /** Optional injectable capability executor override for isolated dryRun/billing tests. */
@@ -535,6 +537,7 @@ export async function dispatchKernelTool(
       if (studio === 'game') {
         if (verifier === 'validate') return dispatchGameTool('motion_game_validate', { id: args.projectId }, store.directory, phase1.runtimeRoot);
         if (verifier === 'simulate') return dispatchGameTool('motion_game_simulate', { id: args.projectId, ...params }, store.directory, phase1.runtimeRoot);
+        if (verifier === 'compliance') return dispatchGameTool('motion_game_compliance_audit', { id: args.projectId, ...params }, store.directory, phase1.runtimeRoot);
         return dispatchGameTool('motion_game_playtest', { id: args.projectId, ...params }, store.directory, phase1.runtimeRoot);
       }
       if (studio === 'motion') {
